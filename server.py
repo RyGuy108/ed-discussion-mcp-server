@@ -1,12 +1,19 @@
-"""Run with python server.py. MCP is served over local stdio."""
+"""Run with python server.py (local stdio) or python server.py --transport http (hosted)."""
+import argparse
+import os
 from typing import Annotated, Any
 
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import Field
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse
 
 from ed_api import EdAPI, EdError
 from ed_service import EdService, FeedFilter, ThreadType
+from owner_auth import LOGIN_PATH, SCOPE, OwnerAuthError, OwnerOAuthProvider
 
 Id = Annotated[int, Field(strict=True, ge=1, le=9_999_999_999_999_999)]
 Offset = Annotated[int, Field(strict=True, ge=0, le=100_000)]
@@ -23,9 +30,27 @@ TOOL_NAMES = {"list_courses", "list_categories", "list_threads", "get_thread",
               "search_threads", "find_clarifications", "list_announcements"}
 
 
-def make_server(service: EdService) -> FastMCP:
+def make_server(service: EdService, auth: OwnerOAuthProvider | None = None, *,
+                host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
+    hosted: dict[str, Any] = {}
+    if auth is not None:
+        hosted = dict(
+            auth_server_provider=auth,
+            auth=AuthSettings(
+                issuer_url=auth.public_url,
+                resource_server_url=auth.resource,
+                required_scopes=[SCOPE],
+                client_registration_options=ClientRegistrationOptions(
+                    enabled=True, valid_scopes=[SCOPE], default_scopes=[SCOPE]),
+            ),
+            host=host, port=port, stateless_http=True, json_response=True,
+            # Every request needs an owner-issued bearer token, and hosts and custom domains
+            # rewrite Host, so the localhost DNS-rebinding check does not apply here.
+            transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        )
     mcp = FastMCP(
         "Ed Discussion (read only)",
+        **hosted,
         instructions=(
             "Use list_courses to resolve course IDs. For an assignment or policy question, use "
             "find_clarifications and cite its Ed thread URLs. Distinguish staff, endorsed, accepted, "
@@ -99,15 +124,40 @@ def make_server(service: EdService) -> FastMCP:
         return await service.list_threads(course_id, "all", None, "announcement", offset,
                                           scan_limit, result_limit, result_offset=result_offset)
 
+    if auth is not None:
+        mcp.custom_route(LOGIN_PATH, methods=["GET", "POST"])(auth.login)
+
+        @mcp.custom_route("/healthz", methods=["GET"])
+        async def healthz(_: Request) -> PlainTextResponse:
+            return PlainTextResponse("ok")
+
     return mcp
 
 
-def main():
+def hosted_auth(env=os.environ) -> OwnerOAuthProvider:
+    """Owner sign-in settings for --transport http, read from the host's secret environment."""
+    url, password = env.get("ED_MCP_PUBLIC_URL", ""), env.get("ED_MCP_OWNER_PASSWORD", "")
+    if not url or not password:
+        raise OwnerAuthError("Hosted mode needs ED_MCP_PUBLIC_URL and ED_MCP_OWNER_PASSWORD.")
+    extra = frozenset(u for u in env.get("ED_MCP_EXTRA_REDIRECT_URIS", "").split() if u)
+    return OwnerOAuthProvider(url, password, extra)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--transport", choices=["stdio", "http"],
+                        default=os.environ.get("ED_MCP_TRANSPORT", "stdio"))
+    args = parser.parse_args(argv)
     try:
         service = EdService(EdAPI.from_env())
-    except EdError as error:
+        if args.transport == "stdio":
+            make_server(service).run(transport="stdio")
+            return
+        auth = hosted_auth()
+    except (EdError, OwnerAuthError) as error:
         raise SystemExit(str(error)) from None
-    make_server(service).run(transport="stdio")
+    port = int(os.environ.get("PORT", "8000"))
+    make_server(service, auth, host="0.0.0.0", port=port).run(transport="streamable-http")
 
 
 if __name__ == "__main__":
