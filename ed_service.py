@@ -38,6 +38,11 @@ def hits(text, words):
     return len(set(tokens(text)).intersection(words))
 
 
+def relevance_score(item, text, words):
+    return (5 * hits(item["title"], words) + 2 * hits(item["category"], words)
+            + 3 * hits(item["subcategory"], words) + hits(text, words))
+
+
 def excerpt(text, words, size=700):
     if len(text) <= size:
         return text
@@ -199,8 +204,7 @@ class EdService:
             item = summary(self.api, course_id, obj, directory)
             if words is not None:
                 text = body(obj, 12_000)["text"]
-                score = (5 * hits(item["title"], words) + 2 * hits(item["category"], words)
-                         + 3 * hits(item["subcategory"], words) + hits(text, words))
+                score = relevance_score(item, text, words)
                 if not score:
                     continue
                 item.update(relevance=score, excerpt=excerpt(text, words, 380))
@@ -251,8 +255,7 @@ class EdService:
                 continue
             item = summary(self.api, course_id, obj, directory)
             text = body(obj, 12_000)["text"]
-            relevance = (5 * hits(item["title"], words) + 2 * hits(item["category"], words)
-                         + 3 * hits(item["subcategory"], words) + hits(text, words))
+            relevance = relevance_score(item, text, words)
             signal = (4 * is_staff(item["author"]) + 4 * (obj.get("is_staff_answered") is True)
                       + 2 * (obj.get("is_endorsed") is True)
                       + 2 * (obj.get("type") == "announcement") + bool(obj.get("reply_count")))
