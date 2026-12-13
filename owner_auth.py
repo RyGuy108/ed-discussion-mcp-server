@@ -206,7 +206,11 @@ class OwnerOAuthProvider:
 
     def _page(self, request_token: str, redirect_uri: str, client_name: str | None,
               message: str = "", status: int = 200) -> HTMLResponse:
-        host = urlsplit(redirect_uri).netloc
+        parts = urlsplit(redirect_uri)
+        host = parts.netloc
+        # The POST answers with a redirect to the client's callback, and browsers
+        # apply form-action to that redirect, so the callback origin must be allowed.
+        callback_origin = f"{parts.scheme}://{parts.netloc}"
         who = html.escape(client_name or "An MCP client")
         notice = f'<p class="err">{html.escape(message)}</p>' if message else ""
         body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -226,7 +230,8 @@ input,button{{font:inherit;padding:.5rem;width:100%;box-sizing:border-box;margin
         return HTMLResponse(body, status_code=status, headers={
             "Cache-Control": "no-store",
             "X-Frame-Options": "DENY",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+            "Content-Security-Policy": ("default-src 'none'; style-src 'unsafe-inline'; "
+                                        f"form-action 'self' {callback_origin}; frame-ancestors 'none'"),
             "Referrer-Policy": "no-referrer",
         })
 

@@ -75,6 +75,8 @@ class HostedTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn("claude.ai", page.text)
         self.assertEqual(page.headers["x-frame-options"], "DENY")
+        # The sign-in POST redirects to Claude, so the page must allow that form target.
+        self.assertIn("form-action 'self' https://claude.ai;", page.headers["content-security-policy"])
         r = self.client.post("/login", data={"request": request, "password": password})
         return r, verifier
 
